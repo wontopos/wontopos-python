@@ -22,7 +22,7 @@ from . import (
     _time, _truncated, _with_records,
 )
 
-SLEEP_VERSION = "1.0.3"
+SLEEP_VERSION = "1.0.4"
 
 
 _SLEEP_DIGEST = """You are the sleep of {being}. While {being} sleeps, you read part {k} of {n} of what happened
@@ -312,7 +312,7 @@ class SleepSettings:
     def sleepy(self, new_tokens: int) -> bool:
         """Whether ``new_tokens`` of new memory has reached ``sleepy_tokens``."""
         if not _is_int(new_tokens) or new_tokens < 0:
-            raise ValueError(f"new_tokens must be a whole number of 0 or more, got {new_tokens!r}.")
+            raise ValueError(f"new_tokens must be a whole number of 0 or more, got {_jq(new_tokens)}.")
         return new_tokens >= self.sleepy_tokens
 
 
@@ -884,6 +884,8 @@ def _sleep_usage(u: Mapping, *keys: str) -> int:
 
 
 def _sleep_retry_wait(e: BaseException, attempt: int) -> Optional[float]:
+    from ._http import _CLOSED_EARLY, _exception_chain
+
     if attempt >= _SLEEP_RETRIES:
         return None
     status = getattr(e, "status", None)
@@ -893,7 +895,8 @@ def _sleep_retry_wait(e: BaseException, attempt: int) -> Optional[float]:
     if _is_number(status) and status:
         if not (status in (408, 409, 429) or status >= 500 or reason in ("rate_limit", "overloaded")):
             return None
-    elif not isinstance(e, (_ProviderUnreachable, ConnectionError) + _TIMEOUT_ERRORS):
+    elif not any(isinstance(x, (_ProviderUnreachable, ConnectionError) + _TIMEOUT_ERRORS)
+                 or type(x).__name__ in _CLOSED_EARLY for x in _exception_chain(e)):
         return None
     if _is_number(asked) and 0 <= asked <= 60:
         return float(asked)
@@ -1671,7 +1674,7 @@ def _sleep_run(client: Any, user_id: Optional[str], *, being: Any, settings: Any
     def counted(text: str) -> int:
         n = count_tokens(text)
         if not _is_whole(n) or n < 0:
-            raise ValueError(f"count_tokens must return a whole number of 0 or more, got {n!r}.")
+            raise ValueError(f"count_tokens must return a whole number of 0 or more, got {_jq(n)}.")
         return int(n)
     run.given_count = counted if count_tokens is not None else None
     run.count = counted if count_tokens is not None else _sleep_tokens
@@ -1716,7 +1719,7 @@ def _sleep_estimate_setup(client: Any, user_id: Optional[str], input_price: Any,
                           since: Any, count_tokens: Any) -> _SleepRun:
     for name, v in (("input_price", input_price), ("output_price", output_price)):
         if v is not None and (not _is_number(v) or v < 0):
-            raise ValueError(f"{name} must be a price in USD per million tokens, 0 or more, got {v!r}.")
+            raise ValueError(f"{name} must be a price in USD per million tokens, 0 or more, got {_jq(v)}.")
     if (input_price is None) != (output_price is None):
         raise ValueError("Give input_price and output_price together, or neither for Claude Sonnet 5.5's.")
     return _sleep_run(client, user_id, being=_SLEEP_BEING, settings=settings, since=since, sleep_id=None,

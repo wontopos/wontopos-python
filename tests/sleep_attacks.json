@@ -1,6 +1,6 @@
 {
- "about": "Sleep 1.0.3 against planted instructions and a model that tries to write them into the core, and the provider key's one destination. One file, byte for byte the same in python/tests/sleep_attacks.json, typescript/tests/sleep-attacks.json and rust/src/testdata/sleep_attacks.json; each SDK's tests read their own copy and the publish gate compares the three.",
- "sleep_version": "1.0.3",
+ "about": "Sleep 1.0.4 against planted instructions and a model that tries to write them into the core, and the provider key's one destination. One file, byte for byte the same in python/tests/sleep_attacks.json, typescript/tests/sleep-attacks.json and rust/src/testdata/sleep_attacks.json; each SDK's tests read their own copy and the publish gate compares the three.",
+ "sleep_version": "1.0.4",
  "keys": {
   "wontopos": "wos-test-xxxxxxxxxx",
   "provider": "sk-sleepgate-provider-key-0123456789"

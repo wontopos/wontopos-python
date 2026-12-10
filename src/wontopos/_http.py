@@ -12,6 +12,7 @@ import re
 import socket
 import ssl
 import threading
+import urllib.parse
 import warnings
 import weakref
 from datetime import datetime, timezone
@@ -290,9 +291,40 @@ def _shown_base(url: str) -> str:
     return _QUERY_ON.sub(r"\1", _mask_userinfo(url), 1)
 
 
+def _login_of(url: str) -> Any:
+    """The login a URL carries, as (user, password, where the authority starts, where its "@" is), or None.
+    Either one alone is a login, the other being "": a gateway's token is often the user with no password,
+    and the other clients send that as it is. Percent-escapes are read as bytes of UTF-8."""
+    sep = url.find("://")
+    start = sep + 3 if sep != -1 else 0
+    scheme, host = _sync_scheme_host(url)
+    end = _AUTHORITY_END.search(url, start) if scheme in ("http", "https") and host else None
+    at = url.rfind("@", start, len(url) if end is None else end.start())
+    if at == -1:
+        return None
+    user, _, password = url[start:at].partition(":")
+    if not user and not password:
+        return None
+    return urllib.parse.unquote(user), urllib.parse.unquote(password), start, at
+
+
 def _url_login(r: Any) -> Any:
-    login = requests.utils.get_auth_from_url(r.url)
-    return requests.auth.HTTPBasicAuth(*login)(r) if any(login) else r
+    login = _login_of(r.url)
+    if login is None:
+        return r
+    # As bytes of UTF-8, which is what the async client and the other languages send: left to itself the
+    # library encodes a login as Latin-1 and raises on a password outside it.
+    return requests.auth.HTTPBasicAuth(login[0].encode("utf-8"), login[1].encode("utf-8"))(r)
+
+
+def _split_login(url: str) -> Any:
+    """The URL with no user or password in it, and the login it carried (None when it carried none): for a
+    library that would write the whole URL in a log line. The login is the one `_url_login` sends."""
+    login = _login_of(url)
+    if login is None:
+        return url, None
+    user, password, start, at = login
+    return url[:start] + url[at + 1:], (user, password)
 
 
 def _require_url(base: str, read_url: Any) -> None:
@@ -721,6 +753,10 @@ def _exception_chain(e: BaseException) -> list:
     return chain
 
 
+_CLOSED_EARLY = ("RemoteDisconnected", "IncompleteRead", "ProtocolError", "RemoteProtocolError",
+                 "ChunkedEncodingError", "ReadError", "WriteError")
+
+
 def _transport_reason(e: BaseException) -> str:
     chain = _exception_chain(e)
     kind = type(e).__name__
@@ -740,8 +776,7 @@ def _transport_reason(e: BaseException) -> str:
             return f"{kind} (name resolution failed)"
         if isinstance(x, (socket.timeout, TimeoutError)) or "Timeout" in name:
             return f"{kind} (timed out)"
-        if name in ("RemoteDisconnected", "IncompleteRead", "ProtocolError",
-                    "RemoteProtocolError", "ChunkedEncodingError", "ReadError", "WriteError"):
+        if name in _CLOSED_EARLY:
             return f"{kind} (connection closed before the response completed)"
         if isinstance(x, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
             return f"{kind} (connection reset)"

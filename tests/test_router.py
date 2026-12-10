@@ -857,6 +857,7 @@ class RouterCases:
             ({**WEB, "metadata": "x"}, "metadata must be a dict"),
             ({**WEB, "max_tokens": 0}, "max_tokens must be a whole number from 1"),
             ({**WEB, "max_tokens": True}, "max_tokens must be a whole number from 1"),
+            ({**WEB, "max_tokens": "5"}, r'max_tokens must be a whole number from 1 to \d+, got "5"\.'),
             ({**WEB, "effort": "turbo"}, "effort must be one of"),
             ({**WEB, "input": {"type": "string"}}, "input must describe an object"),
             ({**WEB, "input": {"type": "object", "properties": {"q": {"type": "string", "pattern": "^a"}}}},
@@ -1008,6 +1009,35 @@ class RouterCases:
         await self.raises(ValueError, r"input\.minutes must be at least 1",
                           lambda: mem.run_skill("water_garden", {"zone": "back lawn", "minutes": 0}))
         await self.raises(ValueError, 'has no skill named "nope"', lambda: mem.run_skill("nope", {}))
+
+    async def test_an_integer_field_takes_only_a_whole_number_every_client_holds_exactly(self):
+        engine = self.engine()
+        ran = []
+        m = FakeModel(seq(decide(skill="close_ticket", input='{"id":12345678901234567890}'),
+                          decide(skill="close_ticket", input='{"id":9007199254740991,"weight":12345678901234567890}')))
+        mem = self.client(engine, {"caller": m.caller,
+                                   "handlers": {"close_ticket": lambda inp, ctx: (ran.append(inp), "closed")[1]}})
+        await done(mem.add_skill({
+            "name": "close_ticket", "description": "Close one support ticket by its number.", "kind": "code",
+            "input": {"type": "object", "properties": {"id": {"type": "integer"}, "weight": {"type": "number"}},
+                      "required": ["id"]},
+        }))
+        r = await done(mem.ask("Close ticket 12345678901234567890", turn=1))
+        self.assertEqual((r["ok"], r["reason"]), (False, "bad_choice"))
+        self.assertEqual(r["detail"], "the router's input for close_ticket: input.id must be an integer from "
+                                      "-9007199254740991 to 9007199254740991")
+        self.assertEqual(ran, [], "not run")
+        r = await done(mem.ask("Close ticket 9007199254740991", turn=2))
+        self.assertEqual(r["ok"], True)
+        self.assertEqual(r["input"], {"id": 9007199254740991, "weight": 12345678901234567000})
+        self.assertEqual(ran, [r["input"]], "the function is handed the input the answer shows")
+        await self.raises(ValueError, r"input\.id must be an integer from -9007199254740991 to 9007199254740991",
+                          lambda: mem.run_skill("close_ticket", {"id": 2 ** 53}))
+        await self.raises(ValueError, r"input\.id must be an integer from -9007199254740991 to 9007199254740991",
+                          lambda: mem.run_skill("close_ticket", {"id": -(2 ** 53)}))
+        await self.raises(ValueError, r"input\.id must be integer", lambda: mem.run_skill("close_ticket", {"id": 1.5}))
+        out = await done(mem.run_skill("close_ticket", {"id": -(2 ** 53 - 1)}))
+        self.assertEqual((out["ok"], out["input"]), (True, {"id": -9007199254740991}))
 
     async def test_keys_go_to_their_own_hosts_only(self):
         engine = self.engine()
@@ -1780,6 +1810,42 @@ class RouterScanAndLimitsTest(unittest.TestCase):
             st.reserve(f"w{i}", None, "d", 30.0)
         self.assertNotIsInstance(st.reserve("late", None, "d", 101.0), str)
         self.assertEqual(st.reserve("keep", None, "d", 102.0), "this store has asked 1 times in 60 s")
+
+    def test_a_long_run_of_slashes_in_a_model_providers_address_costs_no_more_than_its_length(self):
+        run = "/" * 400_000
+        t0 = CLOCK.monotonic()
+        self.assertEqual(wontopos.openai_caller(base_url=f"https://api.example.com{run}", model="m").base_url,
+                         "https://api.example.com")
+        self.assertEqual(wontopos.openai_caller(base_url=f"https://api.example.com/{run}v1", model="m").base_url,
+                         f"https://api.example.com/{run}v1")
+        self.assertLess(CLOCK.monotonic() - t0, 2.0)
+
+    def test_a_stores_count_for_today_stays_while_ten_thousand_other_stores_ask(self):
+        def caller(c):
+            return {"text": "", "stop": "end"}
+
+        st = Client(KEY, router={"router_caller": caller, "limits": {"per_day": 2}})._router
+        self.assertNotIsInstance(st.reserve("keep", "t1", "2026-12-03", 100.0), str)
+        self.assertNotIsInstance(st.reserve("keep", "t2", "2026-12-03", 100.0), str)
+        for i in range(10_000):
+            st.reserve(f"s{i}", "t", "2026-12-03", 100.0)
+        self.assertEqual(st.reserve("keep", "t3", "2026-12-03", 100.0), "this store has asked 2 times today")
+        self.assertNotIsInstance(st.reserve("east", "t", "2026-12-04", 100.0), str)
+        self.assertEqual(st.reserve("keep", "t3", "2026-12-03", 100.0), "this store has asked 2 times today",
+                         "a copy whose zone is a day ahead leaves this store's day as it is")
+        self.assertEqual(len(st._days), 10_002)
+        self.assertNotIsInstance(st.reserve("keep", "t4", "2026-12-04", 100.0), str)
+
+    def test_the_day_counts_hold_a_hundred_thousand_stores_and_then_the_one_that_asked_longest_ago_leaves(self):
+        def caller(c):
+            return {"text": "", "stop": "end"}
+
+        st = Client(KEY, router={"router_caller": caller, "limits": {"per_day": 1}})._router
+        for i in range(100_001):
+            st.reserve(f"s{i}", None, "2026-12-03", i * 61.0)
+        self.assertEqual(len(st._days), 100_000)
+        self.assertEqual(st.reserve("s1", None, "2026-12-03", 7e6), "this store has asked 1 times today")
+        self.assertNotIsInstance(st.reserve("s0", None, "2026-12-03", 7e6), str)
 
 
 class CancelledCallTest(unittest.TestCase):

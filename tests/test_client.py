@@ -4355,6 +4355,39 @@ class CoreParityCases:
                 await done(self.fresh(KEY, f"http://u:p@127.0.0.1:{srv.server_port}").stats("u"))
         self.assertEqual([headers_of(s).get("authorization") for s in srv.seen], [None, "Basic dTpw"])
 
+    async def test_a_base_urls_password_is_in_no_log_line_the_http_library_writes(self):
+        import base64
+        import logging
+        srv, _ = self.new()
+        lines = []
+
+        class Keep(logging.Handler):
+            def emit(self, record):
+                lines.append(f"{record.name}: {record.getMessage()}")
+
+        root, keep = logging.getLogger(), Keep()
+        names = ("httpx", "httpcore", "urllib3", "requests", "wontopos")
+        was = [(n, logging.getLogger(n).level) for n in names] + [("", root.level)]
+        root.addHandler(keep)
+        for n, _lv in was:
+            logging.getLogger(n).setLevel(logging.DEBUG)
+        try:
+            for login, sent in (
+                ("u:s3cret-pw", b"u:s3cret-pw"), ("us%40er:p%3Aw%2F1", b"us@er:p:w/1"),
+                # A token as the user with no password is a login too, and is sent as the other clients send it.
+                ("tok3n-s3cret-pw", b"tok3n-s3cret-pw:"), (":s3cret-pw", b":s3cret-pw"),
+                # Outside Latin-1: bytes of UTF-8, and no error with the password in it.
+                ("u:s3cret-pw%E2%9C%93", "u:s3cret-pw\u2713".encode("utf-8")),
+            ):
+                await done(self.fresh(KEY, f"http://{login}@127.0.0.1:{srv.server_port}").stats("u"))
+                self.assertEqual(headers_of(srv.seen[-1]).get("authorization"), "Basic " + base64.b64encode(sent).decode())
+        finally:
+            root.removeHandler(keep)
+            for n, lv in was:
+                logging.getLogger(n).setLevel(lv)
+        self.assertEqual([m for m in lines if "s3cret-pw" in m or "p%3Aw%2F1" in m or "p:w/1" in m], [])
+        self.assertTrue(lines, "the libraries were logging while the calls ran")
+
 
 class SyncCoreParityTest(SyncMake, CoreParityCases, unittest.IsolatedAsyncioTestCase):
     def new(self, script=(), **kw):

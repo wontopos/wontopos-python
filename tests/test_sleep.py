@@ -1,6 +1,7 @@
 import contextlib
 import copy
 import hashlib
+import http.client
 import inspect
 import json
 import os
@@ -532,6 +533,10 @@ class SleepTextTest(unittest.TestCase):
         self.assertTrue(SleepSettings(sleepy_tokens=1).sleepy(1))
         with self.assertRaises(ValueError):
             s.sleepy(-1)
+        with self.assertRaisesRegex(ValueError, r'new_tokens must be a whole number of 0 or more, got "5"\.'):
+            s.sleepy("5")
+        with self.assertRaisesRegex(ValueError, r"new_tokens must be a whole number of 0 or more, got \[5\]\."):
+            s.sleepy([5])
 
     def test_the_token_estimate_counts_digits_ascii_and_wide_characters_apart(self):
         self.assertEqual(wontopos.sleep._sleep_tokens(""), 0)
@@ -673,7 +678,7 @@ class SleepCases:
         self.assertEqual(res["done"]["changed"], True)
         self.assertEqual((res["sleep_id"], res["memories"], res["today"]), ("s-1", 20, "2026-09-15 23:00"))
         self.assertEqual(res["llm_in"], sum(x["in"] for x in res["log"] if "in" in x))
-        self.assertEqual((res["sleep_version"], wontopos.SLEEP_VERSION, wontopos.sleep.SLEEP_VERSION), ("1.0.3",) * 3)
+        self.assertEqual((res["sleep_version"], wontopos.SLEEP_VERSION, wontopos.sleep.SLEEP_VERSION), ("1.0.4",) * 3)
         self.assertGreater(res["llm_out"], 0)
 
     async def test_pages_are_read_to_the_end_and_today_comes_from_the_reading(self):
@@ -805,6 +810,47 @@ class SleepCases:
         with self.assertRaises(ModelCallError):
             await self.sleep(mem, model, today="2026-09-15 23:00")
         self.assertEqual(len(model.calls), 3, "tried twice more, then the sleep ends")
+
+    async def test_a_dropped_connection_under_a_librarys_own_error_is_tried_again(self):
+        import requests
+
+        class LibraryError(Exception):
+            retry_after = 0
+
+        def over(inner):
+            try:
+                raise LibraryError("the connection failed") from inner
+            except LibraryError as e:
+                return e
+
+        svc, mem = self.new()
+        svc.give(night_rows(1, DAYS[1]))
+        model = Model(fail=[over(ConnectionResetError(54, "Connection reset by peer"))])
+        res = await self.sleep(mem, model, today="2026-09-15 23:00")
+        self.assertEqual(res["written"], {0: 1, 1: 1})
+        self.assertEqual(model.calls[0], model.calls[1], "the same call, sent again")
+
+        svc, mem = self.new()
+        svc.give(night_rows(1, DAYS[1]))
+        model = Model(fail=[LibraryError("not a dropped connection")])
+        with self.assertRaises(LibraryError):
+            await self.sleep(mem, model, today="2026-09-15 23:00")
+        self.assertEqual(len(model.calls), 1)
+
+        wait = wontopos.sleep._sleep_retry_wait
+        refused = requests.exceptions.ConnectionError(ConnectionRefusedError(61, "Connection refused"))
+        self.assertIsNotNone(wait(refused, 0), "requests names its own ConnectionError, over the socket's")
+        self.assertIsNotNone(wait(over(over(TimeoutError("timed out"))), 0))
+
+        class RemoteProtocolError(Exception):
+            pass
+
+        self.assertIsNotNone(wait(RemoteProtocolError("Server disconnected without sending a response."), 0),
+                             "httpx's name for a server that hung up, which has no socket error under it")
+        cut = requests.exceptions.ChunkedEncodingError(http.client.IncompleteRead(b"half"))
+        self.assertIsNotNone(wait(cut, 0), "an answer cut off part way")
+        self.assertIsNone(wait(requests.exceptions.InvalidURL("no host"), 0))
+        self.assertIsNone(wait(over(ValueError("bad answer")), 0))
 
     async def test_a_reader_that_fails_ends_the_night_before_another_part_is_sent(self):
         svc, mem = self.new()
@@ -1055,7 +1101,7 @@ class SleepCases:
         tokens = sum(r["tokens"] + 12 for r in rows)
         frame = tok(wontopos.sleep._SLEEP_DIGEST) + tok("") + tok("1: (empty)\n2: (empty)\n3: (empty)\n4: (empty)")
         sent, written = -(-(tokens + frame) * 172 // 100), -(-tokens * 7 // 100)
-        basis = {"sleep_version": "1.0.3", "model": "claude-sonnet-5-5", "effort": "high", "prompt_caching": False,
+        basis = {"sleep_version": "1.0.4", "model": "claude-sonnet-5-5", "effort": "high", "prompt_caching": False,
                  "margin": 0.15}
         self.assertEqual(est, {"sleep_id": "s-1", "memories": 20, "tokens": tokens, "parts": 1, "readers": 1,
                                "input_tokens": sent, "output_tokens": written,
@@ -1081,6 +1127,16 @@ class SleepCases:
         for bad in (-1, "1", float("nan")):
             with self.assertRaises(ValueError):
                 await done(mem.sleep_estimate("u", input_price=bad, output_price=1))
+        with self.assertRaisesRegex(ValueError, r'input_price must be a price in USD per million tokens, 0 or more, got "1"\.'):
+            await done(mem.sleep_estimate("u", input_price="1", output_price=1))
+        with self.assertRaisesRegex(ValueError, r"input_price must be a price in USD per million tokens, 0 or more, got null\."):
+            await done(mem.sleep_estimate("u", input_price=float("nan"), output_price=1))
+        with self.assertRaisesRegex(ValueError, r'count_tokens must return a whole number of 0 or more, got "7"\.'):
+            await done(mem.sleep_estimate("u", count_tokens=lambda text: "7"))
+        with self.assertRaisesRegex(ValueError, r'max_tokens must be a whole number from 1 to 128000, got "5"\.'):
+            await done(mem.sleep("u", llm=lambda c: {"text": ""}, max_tokens="5"))
+        with self.assertRaisesRegex(ValueError, r"max_tokens must be a whole number from 1 to 128000, got NaN\."):
+            await done(mem.sleep("u", llm=lambda c: {"text": ""}, max_tokens=float("nan")))
         for one in ({"input_price": 1.0}, {"output_price": 5.0}):
             with self.assertRaises(ValueError):
                 await done(mem.sleep_estimate("u", **one))

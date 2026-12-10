@@ -33,7 +33,7 @@ import urllib3.connection as _u3_connection
 import urllib3.connectionpool as _u3_pool
 from urllib3.util.response import is_fp_closed as _u3_is_fp_closed
 
-__version__ = "2.2.54"
+__version__ = "2.2.55"
 
 __all__ = [
     "Client", "AsyncClient", "WME", "MemoryTools", "AsyncMemoryTools",
@@ -635,6 +635,7 @@ _SKILL_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _MODEL_RESPONSE_MAX_BYTES = 32 * 1024 * 1024
 _ROUTER_MAPS_MAX = 10_000
+_ROUTER_DAYS_MAX = 100_000
 _TOKEN_COUNTS_MAX = 256
 _SKILLS_EXPORT_VERSION = 1
 _KNOWN_ROUTER_KEYS = (
@@ -903,7 +904,7 @@ def _provider_base(raw: Any, wontopos_base: Optional[str] = None) -> str:
 
     if not isinstance(raw, str) or not _js_trim(raw):
         raise ValueError("the model provider's base URL must be a URL, e.g. https://api.anthropic.com.")
-    s = re.sub(r"/+\Z", "", _js_trim(raw))
+    s = _js_trim(raw).rstrip("/")
     origin = _url_origin(s)
     if origin is None or "\\" in s or _MODEL_KEY_SPACE.search(s):
         raise ValueError(f"the model provider's base URL is not an http(s) URL: {_jq(_shown_base(s))}")
@@ -999,7 +1000,7 @@ class _AskClock:
 
 def _check_whole(n: Any, what: str, lo: int, hi: int) -> int:
     if not _is_whole(n) or n < lo or n > hi:
-        raise ValueError(f"{what} must be a whole number from {lo} to {hi}, got {_js_str(n)}.")
+        raise ValueError(f"{what} must be a whole number from {lo} to {hi}, got {_shown(n)}.")
     return int(n)
 
 
@@ -1131,7 +1132,7 @@ from ._http import (  # noqa: E402
     _async_tls_context, _attempt_local, _backoff, _check_base_url, _drop_pools_after_fork, _env_key, _json_answer,
     _mask_userinfo, _never_sent, _new_idempotency_key, _off_the_wire, _parse_error, _parse_retry_after, _plan_call,
     _read_head, _require_url, _retry_wait, _sessions, _shown_base, _timed_out, _tls_context, _transport_reason,
-    _url_login, _warn_if_plain_http, _warned_plain_http, _warned_retirements,
+    _split_login, _url_login, _warn_if_plain_http, _warned_plain_http, _warned_retirements,
 )
 from ._memory_tools import (  # noqa: E402
     AsyncMemoryTools, MemoryTools, _AsyncMemoryToolsCalls, _MemoryToolsCalls, _day_minute, _instant, _tool_int,
@@ -1746,10 +1747,15 @@ class AsyncClient(
         httpx = self._httpx
         left = max(0.001, clock.left())
         try:
+            # httpx writes the URL it was given in an INFO log line, a base URL's login with it (a password,
+            # or a token given as the user), so the login goes beside the URL and not in it. The header on the
+            # wire is the one it made before.
+            clean, login = _split_login(url)
             async with http.stream(
-                method, url, content=data, params=params, headers=headers,
+                method, clean, content=data, params=params, headers=headers,
                 timeout=httpx.Timeout(left, connect=min(10.0, left)),
                 extensions={"trace": trace},
+                **({"auth": httpx.BasicAuth(*login)} if login else {}),
             ) as r:
                 status, rheaders = r.status_code, r.headers
                 head[:] = [status, rheaders]

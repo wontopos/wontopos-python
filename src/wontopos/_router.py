@@ -13,11 +13,12 @@ from typing import Any, Optional, Sequence, Union
 from . import (
     AskSignal, ModelCall, WosError, _ANTHROPIC_BASE_URL, _ASK_MODEL, _AskClock, _EFFORTS, _EXCHANGE_ANSWER_CHARS,
     _EXCHANGE_MAX_CHARS, _FRAME_TOKENS, _JS_SPACE, _JS_SPACE_CLASS, _KNOWN_LIMIT_KEYS, _KNOWN_ROUTER_KEYS, _MAX_SECONDS,
-    _MODEL_MAX_TOKENS, _ROUTER_MAPS_MAX, _ROUTER_MAX_TOKENS, _ROUTER_PROMPT_MAX_TOKENS, _ROUTER_STABLE_MAX_TOKENS,
-    _ROUTER_TEXT, _SKILLS_EXPORT_VERSION, _SKILL_FIELDS, _SKILL_MAX_TOKENS, _SKILL_MD_NOT_RUN, _SKILL_NAME_RE,
-    _SPEAKER_MAX_BYTES, _TIMEOUT_ERRORS, _TOKEN_COUNTS_MAX, _as_caller, _async_sleep, _await_within, _awaited,
-    _check_model_name, _check_whole, _copy_json, _first_set, _is_async_callable, _is_number, _is_whole, _jq, _js_json,
-    _js_str, _js_string, _js_trim, _nests_deeper, _provider_base, _reply_shape, _thread_within, _time, _utf16_len,
+    _MODEL_MAX_TOKENS, _ROUTER_DAYS_MAX, _ROUTER_MAPS_MAX, _ROUTER_MAX_TOKENS, _ROUTER_PROMPT_MAX_TOKENS,
+    _ROUTER_STABLE_MAX_TOKENS, _ROUTER_TEXT, _SKILLS_EXPORT_VERSION, _SKILL_FIELDS, _SKILL_MAX_TOKENS,
+    _SKILL_MD_NOT_RUN, _SKILL_NAME_RE, _SPEAKER_MAX_BYTES, _TIMEOUT_ERRORS, _TOKEN_COUNTS_MAX, _as_caller, _async_sleep,
+    _await_within, _awaited, _check_model_name, _check_whole, _copy_json, _first_set, _is_async_callable, _is_number,
+    _is_whole, _jq, _js_json, _js_str, _js_string, _js_trim, _nests_deeper, _provider_base, _reply_shape,
+    _thread_within, _time, _utf16_len,
 )
 from ._callers import (
     _AnthropicCaller, _CONTEXT_WORDS, _PROVIDER_REASONS, _check_model_key, _clean_capped, _provider_url,
@@ -352,7 +353,7 @@ class _RouterState:
                 w.append(now)
                 _set_fresh(self._windows, store, w, _ROUTER_MAPS_MAX, lambda ts: all(now - t >= L["window"] for t in ts))
             today["count"] += 1
-            _set_fresh(self._days, store, today, _ROUTER_MAPS_MAX, lambda d: d["day"] < day)
+            _set_bounded(self._days, store, today, _ROUTER_DAYS_MAX)
             return _Reserved(budget, answer, self.lock)
 
 
@@ -753,8 +754,12 @@ def _check_schema(s: Any, at: str, depth: int = 0) -> None:
                 raise ValueError(f"{at}: {k} must be a number.")
 
 
+_WHOLE_MAX = 2 ** 53 - 1
+
+
 def _is_type(v: Any, t: str) -> bool:
-    return {"object": isinstance(v, Mapping), "array": _is_array(v), "string": isinstance(v, str), "integer": _is_whole(v),
+    return {"object": isinstance(v, Mapping), "array": _is_array(v), "string": isinstance(v, str),
+            "integer": _is_whole(v) and abs(v) <= _WHOLE_MAX,
             "number": _is_number(v), "boolean": isinstance(v, bool), "null": v is None}.get(t, False)
 
 
@@ -777,6 +782,8 @@ def _input_error(v: Any, s: Mapping, at: str) -> Optional[str]:
     if "type" in s:
         ts = list(s["type"]) if _is_array(s["type"]) else [s["type"]]
         if not any(_is_type(v, t) for t in ts):
+            if "integer" in ts and _is_whole(v):
+                return f"{at} must be an integer from -{_WHOLE_MAX} to {_WHOLE_MAX}"
             return f"{at} must be {' or '.join(_js_str(t) for t in ts)}"
     if _is_array(s.get("enum")) and not any(_same_json(e, v) for e in s["enum"]):
         return f"{at} must be one of {_jq(s['enum'])}"
@@ -1227,6 +1234,8 @@ def _router_decide_flow(client: Any, store: str, request: str, exchanges: list, 
         return _Fail("bad_choice", f"the router chose {_jq(d['skill'])}, which this store has no skill of")
     try:
         inp = _json_loads(d["input"]) if _js_trim(d["input"]) else {}
+        if isinstance(inp, dict):
+            inp = _copy_json(inp)
     except (ValueError, RecursionError):
         return _Fail("bad_choice", f"the router's input for {defn['name']} is not JSON")
     if not isinstance(inp, dict):

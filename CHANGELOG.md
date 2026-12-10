@@ -6,6 +6,58 @@ One entry per release, covering all three SDKs (Python · TypeScript · Rust).
 same surface, same day. Patch releases are additive (new options, hardening,
 docs); nothing is removed or reordered within a minor line.
 
+## 2.2.55 — 2026-12-10
+
+**A skill's `integer` field takes the whole numbers every client holds exactly, a router keeps a day's counts for 100,000 stores, Python sends a login that is a user alone, and the sleep is 1.0.4.**
+
+- A skill input's `integer` field takes a whole number from -9007199254740991 to
+  9007199254740991 in all three clients, and one outside that, as far as a double reaches, is
+  refused with the range in the message: `input.id must be an integer from
+  -9007199254740991 to 9007199254740991`. `ask` answers `bad_choice` for a router's choice
+  that holds one, and `run_skill` (`runSkill`) refuses it. All three took such a number, and
+  the skill's function could be handed a different number from the one the router wrote: in
+  TypeScript and Python a number past that range, in Rust one that no 64-bit integer holds.
+  The range is for `integer` alone: a `number` field, and a field that names no type, have none.
+- In Python, `ask` checks and shows as `input` what the skill's function is handed, which is
+  the router's numbers as JavaScript writes them back. It checked and showed them as the
+  router wrote them: `5.0` was shown where the function got `5`, and in a `number` field
+  `12345678901234567890` was shown where the function got `12345678901234567000`.
+- A router's count of a store's asks for the day is kept for 100,000 stores, where it was
+  kept for 10,000. Past that the store counted longest ago loses its count, so a store at
+  its `per_day` limit (`perDay` in TypeScript) could ask again once 10,000 other stores had
+  asked after it.
+- Python's sleep sends a model call again when a dropped connection or a timeout lies under
+  the error its caller raised, or when that error is one the client's transport reads as a
+  connection closed early (`RemoteProtocolError` and `IncompleteRead` among them).
+  A caller written over `requests`, `httpx` or a provider's SDK raises that library's error
+  with the socket's under it, and the sleep ended there.
+- In Python, a base URL's login that is a user alone, with no `:` and no password
+  (`https://TOKEN@gateway.example`), is sent as `Basic`, as TypeScript and Rust send it:
+  `Client` sent no `Authorization` header for it. A login is sent as bytes of UTF-8, as
+  `AsyncClient`, TypeScript and Rust send it. `Client` sent a login inside Latin-1 as Latin-1
+  bytes, so a password such as `pässword` goes out as different bytes now, and a password
+  outside Latin-1 made every call of `Client` raise `UnicodeEncodeError`, with the password in
+  the exception.
+- Python's `AsyncClient` gives httpx the URL without the login and the login beside it.
+  httpx writes each request's URL in an INFO log line, so an app that logs at INFO had a
+  base URL's login in its logs, the password and a token given as the user alike. The header
+  on the wire is the one sent before, and `Client` wrote no such line.
+- In TypeScript the slashes at the end of `baseUrl` come off by counting, and so do those at
+  the end of a model provider's base URL in TypeScript and Python. Read as a pattern, a long
+  run of slashes that was not at the end took time that grew with the square of its length.
+- A whole-number option that is given text shows it in quotes, `got "5"` where it said
+  `got 5`: in Python and TypeScript the router's and the sleep's `max_tokens` (`maxTokens` in
+  TypeScript) and the whole-number ones of the router's `limits`, and in all three a skill's
+  `max_tokens`. Python's sleep shows a refused `new_tokens`, what `count_tokens` returned and
+  a price as JSON (`"5"`, `null`), where it showed them as Python writes them (`'5'`, `None`).
+  A value JSON has no form for, such as bytes, is shown as Python writes it, except `nan` and
+  `inf`, which are shown as `null`.
+- The three READMEs' tables say what `revisions` answers: how many of a store's memories
+  were edited. They said "and which". The service answers the counts and refuses a call
+  that sets `include` (400), and the notes on TypeScript's `include` option and on Rust's
+  `revisions_page` say so. No argument or method is taken away.
+- `SLEEP_VERSION` is `1.0.4`.
+
 ## 2.2.54 — 2026-11-26
 
 **A refusal that asks you to set a store up names the call that does it, the READMEs show a Scroll 2 store's first write, and a round of hardening.**

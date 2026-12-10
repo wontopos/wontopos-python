@@ -46,7 +46,7 @@ ctx = mem.recall("what does alice drink?", user_id="alice")
 | `get(user_id, memory_id)` | One memory by id and its metadata. |
 | `list_memories` · `iter_memories` · `export_memories` | Every memory in a store: a page at a time, as a stream, or all at once. |
 | `lineage(user_id, memory_id)` | The edits that followed one memory. |
-| `revisions(user_id)` | How many of a store's memories were edited, and which. |
+| `revisions(user_id)` | How many of a store's memories were edited. |
 | `stats(user_id)` | Counts for a store. |
 | `engram(name, query, user_id)` · `list_engrams()` | Built-in retrieval routines, and the ones a model can run. |
 | **Photos** | |
@@ -350,7 +350,7 @@ data to fix it.
 ## Changelog
 
 The three clients release in lockstep — same version, same surface, same day. Patch
-releases are additive. Seventeen inside 2.2 were not, deliberately and each with its
+releases are additive. Eighteen inside 2.2 were not, deliberately and each with its
 reason; the changelog lists them.
 
 See [CHANGELOG.md](https://github.com/wontopos/wontopos-python/blob/main/CHANGELOG.md).
